@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet"
         href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap">
+    <link rel="stylesheet" href="./language.css">
     <style>
         /* Reusing main styles from index.html/login.html for consistency */
         * {
@@ -237,7 +238,7 @@
             window.location.href = 'login.html';
         }
 
-        const API_BASE = 'https://greenishmart-backend.vercel.app/api';
+        const API_BASE = 'http://127.0.0.1:8000/api';
 
         // Image Preview
         document.getElementById('fileInput').addEventListener('change', function (e) {
@@ -330,6 +331,7 @@
             }
         });
     </script>
+    <script src="./language.js"></script>
 </body>
 
 </html>

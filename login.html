@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet"
         href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap">
+    <link rel="stylesheet" href="./language.css">
     <style>
         /* ===== CSS VARIABLES ===== */
         :root {
@@ -1003,9 +1004,8 @@
     <!-- Verification Modal -->
     <div class="verification-modal" id="verificationModal">
         <div class="verification-content">
-            <!-- Manual Close Button (Safety) -->
-            <button type="button" class="close-modal-btn" onclick="hideVerificationModal(false)"
-                style="position: absolute; top: 15px; right: 20px; background: none; border: none; font-size: 24px; cursor: pointer; color: #999; z-index: 1001;">&times;</button>
+            <!-- Manual Close Button Removed for Persistence -->
+
 
             <!-- Custom Watchdog Exit Overlay -->
             <div id="watchdogOverlay"
@@ -1627,7 +1627,9 @@
 
         // ===== BACKEND API CONFIG =====
         // Check if backend is running
-        const API_BASE = 'https://greenishmart-backend.vercel.app/api';
+        const API_BASE = window.location.hostname.endsWith('.vercel.app')
+            ? 'https://greenishmart-backend.vercel.app/api'
+            : `${window.location.protocol}//${window.location.hostname || '127.0.0.1'}:8000/api`;
 
         console.log('🌐 Using API base:', API_BASE);
         logDebug(`API Base URL: ${API_BASE}`);
@@ -1711,14 +1713,10 @@
 
         function hideVerificationModal(force = false) {
             if (!force && isModalLocked) {
-                // Custom phrasing for the user
-                const response = confirm("Do you want to Proceed with verification or go Back to the form?\n\n- Click OK to PROCEED (Stay)\n- Click Cancel to go BACK (Exit)");
-                if (response) {
-                    return; // They chose to proceed (stay)
-                } else {
-                    force = true; // They chose to go back
-                }
+                showAlert("Please complete verification to proceed.", "warning");
+                return;
             }
+
 
             const modal = document.getElementById('verificationModal');
             if (modal) {
@@ -1858,7 +1856,7 @@
                         localStorage.setItem('greenishmart_token', data.data.token);
                         localStorage.setItem('greenishmart_logged_in', 'true');
                         setTimeout(() => { window.location.href = 'index.html'; }, 1500);
-                    } else if (resp.status === 401 || (data.message && data.message.toLowerCase().includes('not verified'))) {
+                    } else if (data.message && data.message.toLowerCase().includes('not verified')) {
                         logDebug('>>> UNVERIFIED ACCOUNT DETECTED <<<');
                         currentUserEmail = email;
                         currentUserName = data.data ? data.data.firstName : 'User';
@@ -2341,6 +2339,24 @@
                 if (data.ok) {
                     showAlert("Password reset successful! Please log in.", "success");
                     closeForgotPasswordModal();
+
+                    // Switch to Login Tab explicitly
+                    tabButtons.forEach(btn => {
+                        btn.classList.toggle('active', btn.getAttribute('data-form') === 'login');
+                    });
+                    authForms.forEach(form => {
+                        form.classList.remove('active');
+                        if (form.id === 'loginForm') form.classList.add('active');
+                    });
+
+                    // Clear Login Fields to force manual entry
+                    const loginEmailInput = document.getElementById('loginEmail');
+                    const loginPasswordInput = document.getElementById('loginPassword');
+                    if (loginEmailInput) {
+                        loginEmailInput.value = '';
+                        loginEmailInput.focus();
+                    }
+                    if (loginPasswordInput) loginPasswordInput.value = '';
                 } else {
                     showAlert(data.message || "Failed to reset password", "error");
                 }
@@ -2523,6 +2539,14 @@
         document.addEventListener('DOMContentLoaded', function () {
             // Initialization Logic (Silent)
 
+            // Prevent Escape key from closing the modal
+            window.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && isModalLocked) {
+                    e.preventDefault();
+                    if (typeof showAlert === 'function') showAlert("Please complete verification to proceed.", "warning");
+                }
+            });
+
             // Continue to Login Button (post-verification)
             if (continueToLoginBtn) {
                 continueToLoginBtn.addEventListener('click', () => {
@@ -2537,12 +2561,15 @@
                         if (form.id === 'loginForm') form.classList.add('active');
                     });
 
-                    // Pre-fill email
+                    // Clear email to force manual entry
                     const loginEmailInput = document.getElementById('loginEmail');
-                    if (loginEmailInput) {
-                        loginEmailInput.value = currentUserEmail;
-                        loginEmailInput.focus();
-                    }
+                    const loginPasswordInput = document.getElementById('loginPassword');
+
+                    if (loginEmailInput) loginEmailInput.value = '';
+                    if (loginPasswordInput) loginPasswordInput.value = '';
+
+                    // Focus on email for convenience
+                    if (loginEmailInput) loginEmailInput.focus();
 
                     if (registerForm) registerForm.reset();
                 });
@@ -2565,6 +2592,7 @@
             }
         });
     </script>
+    <script src="./language.js"></script>
 </body>
 
 </html>

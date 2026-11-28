@@ -10,7 +10,7 @@ from django.conf import settings
 from django_filters.rest_framework import DjangoFilterBackend
 import logging
 
-from .models import UserProfile, VerificationCode, Product, Newsletter, Review
+from .models import UserProfile, VerificationCode, Product, Newsletter, Review, ShoppingState
 from .serializers import (
     UserRegistrationSerializer,
     LoginSerializer,
@@ -48,7 +48,13 @@ class RegisterView(APIView):
             
             if serializer.is_valid():
                 user = serializer.save()
-                
+                if not getattr(user, 'verification_email_sent', False):
+                    return api_response(
+                        ok=False,
+                        message='Account created, but the verification email could not be delivered. Check the mail server settings and resend the code.',
+                        data={'email': user.email, 'status': 'unverified'},
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE
+                    )
                 
                 return api_response(
                     ok=True,
@@ -168,18 +174,25 @@ class ResendVerificationView(APIView):
         if hasattr(user, 'profile') and user.profile.email_verified:
             return api_response(ok=False, message='Email already verified', status_code=status.HTTP_400_BAD_REQUEST)
         
-        code, _ = VerificationCode.generate_code(user, code_type='email')
+        code, _ = VerificationCode.generate_code(user, code_type='REGISTRATION')
         
         try:
             subject = f'GreenishMart Verification Code - {timezone.now().strftime("%H:%M:%S")}'
             message = f'Hello {user.first_name},\n\nYour verification code is: {code}\n\nThis code expires in 10 minutes.'
-            send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [user.email], fail_silently=False)
-            
-            
+            sent = send_mail(
+                subject, message, settings.DEFAULT_FROM_EMAIL, [user.email],
+                fail_silently=False
+            )
+            if sent != 1:
+                raise RuntimeError('Mail backend did not accept the verification email')
             return api_response(message='Verification code resent')
         except Exception as e:
             log_error('ResendVerificationView', e)
-            return api_response(ok=False, message='Failed to send email', status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return api_response(
+                ok=False,
+                message='The verification email could not be delivered. Please try again later.',
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE
+            )
 
 
 class ForgotPasswordView(APIView):
@@ -191,7 +204,7 @@ class ForgotPasswordView(APIView):
             email = serializer.validated_data['email']
             user = User.objects.get(email=email)
             
-            code, _ = VerificationCode.generate_code(user, code_type='password')
+            code, _ = VerificationCode.generate_code(user, code_type='PASSWORD_RESET')
             
             # Send SMS or Email. Here we use Email as it's easier to set up but frontend says SMS.
             # We'll send email but return success as "smsSent" if needed by frontend
@@ -202,35 +215,32 @@ class ForgotPasswordView(APIView):
                 subject = f'Password Reset Code - GreenishMart'
                 text_message = f'Hello {user.first_name},\n\nYour password reset code is: {code}\n\nThis code expires in 10 minutes.'
                 
-                # HTML version
-                try:
-                    html_message = render_to_string('emails/password_reset_email.html', {
-                        'code': code,
-                        'first_name': user.first_name,
-                        'expiry_minutes': 10
-                    })
-                    
-                    email_msg = EmailMultiAlternatives(
-                        subject=subject,
-                        body=text_message,
-                        from_email=settings.DEFAULT_FROM_EMAIL,
-                        to=[user.email]
-                    )
-                    email_msg.attach_alternative(html_message, "text/html")
-                    email_msg.send(fail_silently=False)
-                    print(f"✉️ HTML Reset Email sent successfully to {user.email}")
-                except Exception as e:
-                    print(f"⚠️ HTML Reset Email failed, falling back to plain text: {e}")
-                    send_mail(subject, text_message, settings.DEFAULT_FROM_EMAIL, [user.email], fail_silently=False)
-                    print(f"✉️ Plain-text Reset Email sent successfully to {user.email}")
-
+                html_message = render_to_string('emails/password_reset_email.html', {
+                    'code': code,
+                    'first_name': user.first_name,
+                    'expiry_minutes': 10
+                })
+                email_msg = EmailMultiAlternatives(
+                    subject=subject,
+                    body=text_message,
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    to=[user.email]
+                )
+                email_msg.attach_alternative(html_message, "text/html")
+                if email_msg.send(fail_silently=False) != 1:
+                    raise RuntimeError('Mail backend did not accept the password reset email')
                 return api_response(
                     message='Reset code sent successfully',
-                    data={'smsSent': False}  # Changed to False since it's email now, but keeps the key for compatibility
+                    data={'smsSent': False}
                 )
             except Exception as e:
                 log_error('ForgotPasswordView', e)
-                return api_response(ok=False, message='Failed to send reset code', status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                return api_response(
+                    ok=False,
+                    message='The password reset email could not be delivered. Please try again later.',
+                    data={'smsSent': False},
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE
+                )
         
         return api_response(ok=False, message='Invalid data', errors=serializer.errors, status_code=status.HTTP_400_BAD_REQUEST)
 
@@ -350,6 +360,156 @@ class ProductListView(generics.ListCreateAPIView):
             serializer.save(seller=self.request.user)
         else:
             serializer.save()
+
+
+class ShoppingStateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        state, _ = ShoppingState.objects.get_or_create(user=request.user)
+        wishlist, cart = self._refresh_items(request, state.wishlist, state.cart)
+        state.wishlist = wishlist
+        state.cart = cart
+        state.save(update_fields=['wishlist', 'cart', 'updated_at'])
+        return api_response(data=self._state_data(state))
+
+    def put(self, request):
+        if not isinstance(request.data, dict):
+            return api_response(
+                ok=False,
+                message='Shopping state must be an object.',
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        wishlist = self._validate_items(request, request.data.get('wishlist', []), is_cart=False)
+        cart = self._validate_items(request, request.data.get('cart', []), is_cart=True)
+        if isinstance(wishlist, Response):
+            return wishlist
+        if isinstance(cart, Response):
+            return cart
+
+        state, _ = ShoppingState.objects.get_or_create(user=request.user)
+        state.wishlist = wishlist
+        state.cart = cart
+        state.save(update_fields=['wishlist', 'cart', 'updated_at'])
+        return api_response(data=self._state_data(state), message='Shopping state synchronized.')
+
+    def _validate_items(self, request, items, is_cart):
+        import re
+
+        if not isinstance(items, list) or len(items) > 500:
+            return api_response(
+                ok=False,
+                message='Each shopping list must contain at most 500 items.',
+                status_code=status.HTTP_400_BAD_REQUEST
+            )
+
+        cleaned = []
+        seen = set()
+        for raw in items:
+            if not isinstance(raw, dict):
+                return api_response(ok=False, message='Invalid shopping item.', status_code=status.HTTP_400_BAD_REQUEST)
+            item_id = str(raw.get('id', '')).strip()
+            if not re.fullmatch(r'(?:[1-9][0-9]*|fs-[1-9][0-9]*)', item_id):
+                return api_response(ok=False, message='Invalid product identifier.', status_code=status.HTTP_400_BAD_REQUEST)
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+
+            if item_id.startswith('fs-'):
+                try:
+                    price = float(raw.get('priceUsd', 0))
+                    quantity = int(raw.get('quantity', 1)) if is_cart else None
+                except (TypeError, ValueError):
+                    return api_response(ok=False, message='Invalid price or quantity.', status_code=status.HTTP_400_BAD_REQUEST)
+                if price < 0 or (is_cart and not 1 <= quantity <= 99):
+                    return api_response(ok=False, message='Invalid price or quantity.', status_code=status.HTTP_400_BAD_REQUEST)
+                item = {
+                    'id': item_id,
+                    'name': str(raw.get('name', 'Flash sale item'))[:255],
+                    'priceUsd': price,
+                    'imageUrl': str(raw.get('imageUrl', ''))[:2048],
+                    'category': str(raw.get('category', 'General'))[:100],
+                    'source': 'flash',
+                    'available': raw.get('available') is not False,
+                }
+            else:
+                try:
+                    product = Product.objects.get(pk=int(item_id))
+                except (Product.DoesNotExist, ValueError):
+                    product = None
+                if product:
+                    product_data = ProductSerializer(product).data
+                    item = {
+                        'id': item_id,
+                        'name': product.name,
+                        'priceUsd': float(product_data['price_usd']),
+                        'imageUrl': product_data['imageUrl'] or '',
+                        'category': product.category,
+                        'source': 'catalog',
+                        'available': True,
+                    }
+                else:
+                    try:
+                        price = float(raw.get('priceUsd', 0))
+                        quantity = int(raw.get('quantity', 1)) if is_cart else None
+                    except (TypeError, ValueError):
+                        return api_response(ok=False, message='Invalid price or quantity.', status_code=status.HTTP_400_BAD_REQUEST)
+                    if price < 0 or (is_cart and not 1 <= quantity <= 99):
+                        return api_response(ok=False, message='Invalid price or quantity.', status_code=status.HTTP_400_BAD_REQUEST)
+                    item = {
+                        'id': item_id,
+                        'name': str(raw.get('name', 'Unavailable product'))[:255],
+                        'priceUsd': price,
+                        'imageUrl': str(raw.get('imageUrl', ''))[:2048],
+                        'category': str(raw.get('category', 'General'))[:100],
+                        'source': 'catalog',
+                        'available': False,
+                    }
+
+            if is_cart:
+                try:
+                    item['quantity'] = int(raw.get('quantity', 1))
+                except (TypeError, ValueError):
+                    return api_response(ok=False, message='Invalid cart quantity.', status_code=status.HTTP_400_BAD_REQUEST)
+                if not 1 <= item['quantity'] <= 99:
+                    return api_response(ok=False, message='Cart quantity must be between 1 and 99.', status_code=status.HTTP_400_BAD_REQUEST)
+            cleaned.append(item)
+        return cleaned
+
+    def _refresh_items(self, request, wishlist, cart):
+        def refresh(item, is_cart=False):
+            item = dict(item)
+            if item.get('source') == 'flash' or str(item.get('id', '')).startswith('fs-'):
+                return item
+            try:
+                product = Product.objects.get(pk=int(item['id']))
+            except (Product.DoesNotExist, KeyError, TypeError, ValueError):
+                item['available'] = False
+                return item
+            data = ProductSerializer(product).data
+            item.update({
+                'name': product.name,
+                'priceUsd': float(data['price_usd']),
+                'imageUrl': data['imageUrl'] or '',
+                'category': product.category,
+                'source': 'catalog',
+                'available': True,
+            })
+            return item
+
+        return (
+            [refresh(item) for item in wishlist],
+            [refresh(item, is_cart=True) for item in cart],
+        )
+
+    @staticmethod
+    def _state_data(state):
+        return {
+            'wishlist': state.wishlist,
+            'cart': state.cart,
+            'updatedAt': state.updated_at.isoformat(),
+        }
 
 
 class LikeProductView(APIView):

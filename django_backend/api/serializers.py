@@ -80,11 +80,10 @@ class UserRegistrationSerializer(serializers.Serializer):
             user.profile.newsletter_subscribed = validated_data.get('newsletter_subscribed', False)
             user.profile.save()
         
-        # Generate verification code
         code, _ = VerificationCode.generate_code(user)
-        
-        # Send email
-        self.send_verification_email(user.email, user.first_name, code)
+        user.verification_email_sent = self.send_verification_email(
+            user.email, user.first_name, code
+        )
         
         return user
     
@@ -92,10 +91,9 @@ class UserRegistrationSerializer(serializers.Serializer):
         from django.template.loader import render_to_string
         from django.core.mail import EmailMultiAlternatives
         
-        # Validate SMTP configuration
         if not settings.EMAIL_HOST_USER or not settings.EMAIL_HOST_PASSWORD:
-            logger.error(f"❌ EMAIL SMTP Credentials Not Configured: EMAIL_HOST_USER={settings.EMAIL_HOST_USER}, EMAIL_HOST_PASSWORD={bool(settings.EMAIL_HOST_PASSWORD)}")
-            raise ValueError("Email SMTP credentials not configured in environment variables")
+            logger.error("Verification email not sent: SMTP credentials are missing")
+            return False
         
         subject = f'Verify Your Email - GreenishMart - {timezone.now().strftime("%H:%M:%S")}'
         
@@ -113,23 +111,12 @@ Best regards,
 The GreenishMart Team
 """
         
-        logger.info(f"📧 Preparing to send verification email to {email} from {settings.DEFAULT_FROM_EMAIL}")
-        logger.debug(f"EMAIL_BACKEND={settings.EMAIL_BACKEND}")
-        logger.debug(f"EMAIL_HOST={settings.EMAIL_HOST}")
-        logger.debug(f"EMAIL_PORT={settings.EMAIL_PORT}")
-        logger.debug(f"EMAIL_USE_TLS={settings.EMAIL_USE_TLS}")
-        
-        # HTML version (with template)
         try:
-            # Try multiple locations for the template just in case
-            template_name = 'emails/verification_email.html'
-            html_message = render_to_string(template_name, {
+            html_message = render_to_string('emails/verification_email.html', {
                 'code': code,
                 'first_name': first_name,
-                'expiry_minutes': 10
+                'expiry_minutes': 10,
             })
-            
-            # Create email with both plain text and HTML
             email_msg = EmailMultiAlternatives(
                 subject=subject,
                 body=text_message,
@@ -137,27 +124,10 @@ The GreenishMart Team
                 to=[email]
             )
             email_msg.attach_alternative(html_message, "text/html")
-            result = email_msg.send(fail_silently=False)
-            
-            logger.info(f"✉️ HTML Email sent successfully to {email} using {template_name} (result={result})")
-            logger.debug(f"📧 Verification code: {code}")
-            return True
+            return email_msg.send(fail_silently=False) == 1
         except Exception as e:
-            logger.warning(f"⚠️ Template loading or HTML email failed: {e}", exc_info=True)
-            # Fallback to plain text if HTML fails
-            try:
-                result = send_mail(
-                    subject,
-                    text_message,
-                    settings.DEFAULT_FROM_EMAIL,
-                    [email],
-                    fail_silently=False
-                )
-                logger.info(f"✉️ Plain-text Fallback Email sent successfully to {email} (result={result})")
-                return True
-            except Exception as e2:
-                logger.error(f"🔥 TOTAL EMAIL FAILURE to {email}: {e2}", exc_info=True)
-                raise
+            logger.error("Verification email delivery failed: %s", type(e).__name__)
+            return False
 
 
 class LoginSerializer(serializers.Serializer):

@@ -19,6 +19,7 @@ urlpatterns = [
     
     # Shop Endpoints
     path('products/', views.ProductListView.as_view(), name='products'),
+    path('shopping-state/', views.ShoppingStateView.as_view(), name='shopping-state'),
     path('products/<int:pk>/like/', views.LikeProductView.as_view(), name='like-product'),
     path('products/<int:pk>/rate/', views.AddReviewView.as_view(), name='rate-product'),
     path('newsletter/', views.NewsletterView.as_view(), name='newsletter'),

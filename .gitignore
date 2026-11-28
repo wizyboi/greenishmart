@@ -1,6 +1,25 @@
-.vercel
-.env*.local
 
-# Large test artifacts
-django_backend/test_integration.py
-django_backend/test_integration_clean.py
+__pycache__/
+*.py[cod]
+env/
+venv/
+.venv/
+
+
+
+*.log
+db.sqlite3
+/media
+/staticfiles
+django_backend/staticfiles/
+django_backend/uploads/
+
+
+.env
+.env.local
+
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
