@@ -1,0 +1,8 @@
+INFO Watching for file changes with StatReloader
+INFO "GET /api/health/ HTTP/1.1" 200 126
+INFO "GET /api/products/ HTTP/1.1" 200 466
+INFO "GET /uploads/products/Demon_Slayer_2_ZSUIlu9.jpg HTTP/1.1" 200 97652
+INFO "OPTIONS /api/health/ HTTP/1.1" 200 0
+INFO "GET /api/health/ HTTP/1.1" 200 126
+INFO "GET /api/products/ HTTP/1.1" 200 466
+INFO - Broken pipe from ('127.0.0.1', 55769)
